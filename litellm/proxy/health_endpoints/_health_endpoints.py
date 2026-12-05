@@ -2014,7 +2014,7 @@ async def _db_health_readiness_check() -> DBHealthCache:
 
 
 async def _native_pool_status() -> Literal["connected", "disconnected"]:
-    failure: Final = await asyncio.wait_for(native_pool_failure(), timeout=DB_READINESS_CHECK_TIMEOUT_SECONDS)
+    failure: Final = await native_pool_failure(DB_READINESS_CHECK_TIMEOUT_SECONDS)
     if failure is None:
         return "connected"
     verbose_proxy_logger.warning("_db_health_readiness_check: native database pool is unreachable: %s", failure)

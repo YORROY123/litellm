@@ -3,9 +3,10 @@ import urllib.parse
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypeAlias
 
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy.db.db_lookup_gate import DBLookupDeadlineExceeded
 from litellm.proxy.db.db_span import proxy_service_logging
 from litellm.proxy.db.native_database import (
     ServiceLoggingEvents,
@@ -20,6 +21,9 @@ from litellm.rust_bridge._rust import DatabaseEndpoint, RustDatabase, RustDataba
 
 if TYPE_CHECKING:
     from litellm.proxy.utils import PrismaClient
+
+NativePoolFailure: TypeAlias = RustDatabaseFailure | DBLookupDeadlineExceeded
+BOOT_PING_DEADLINE_SECONDS: Final = 120.0
 
 
 def _token_refresh(
@@ -91,24 +95,29 @@ class Database:
                 await self.native.close()
 
 
-async def _ping_failure(native: RustDatabase | None) -> RustDatabaseFailure | None:
+async def _ping_failure(native: RustDatabase | None, deadline_seconds: float) -> NativePoolFailure | None:
     if native is None:
         return None
     try:
-        await native.health_check()
+        await asyncio.wait_for(native.health_check(), timeout=deadline_seconds)
     except RustDatabaseFailure as failure:
         return failure
+    except asyncio.TimeoutError:
+        return DBLookupDeadlineExceeded("native pool ping", deadline_seconds)
     return None
 
 
-async def native_pool_failure() -> RustDatabaseFailure | None:
-    return await _ping_failure(rust_database.current())
+async def native_pool_failure(deadline_seconds: float) -> NativePoolFailure | None:
+    return await _ping_failure(rust_database.current(), deadline_seconds)
 
 
 async def refuse_unreachable_native_pool(
-    database: Database | None, *, raise_unless_tolerated: Callable[[RustDatabaseFailure], None]
+    database: Database | None,
+    *,
+    raise_unless_tolerated: Callable[[NativePoolFailure], None],
+    deadline_seconds: float = BOOT_PING_DEADLINE_SECONDS,
 ) -> None:
-    failure: Final = None if database is None else await _ping_failure(database.native)
+    failure: Final = None if database is None else await _ping_failure(database.native, deadline_seconds)
     if failure is None:
         return
     verbose_proxy_logger.error(

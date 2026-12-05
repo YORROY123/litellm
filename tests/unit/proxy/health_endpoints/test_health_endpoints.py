@@ -3534,7 +3534,7 @@ def _forget_db_health_cache() -> None:
 async def _native_pool_that_cannot_connect(pool_timeout_seconds: int) -> AsyncIterator[None]:
     database: Final = await Database.open(
         MagicMock(aclose=AsyncMock()),
-        f"postgresql://litellm:secret@127.0.0.1:1/proxy?pool_timeout={pool_timeout_seconds}",
+        f"postgresql://litellm@127.0.0.1:1/proxy?pool_timeout={pool_timeout_seconds}",
         None,
         writer_connections=2,
         reader_connections=0,

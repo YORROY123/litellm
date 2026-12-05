@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy.db.db_lookup_gate import DBLookupDeadlineExceeded
 from litellm.proxy.db.pgbouncer import PGBOUNCER_POOLED_ENV_VAR
 from litellm.repositories.database import Database, refuse_unreachable_native_pool
 from litellm.rust_bridge._rust import RustDatabaseFailure
@@ -12,7 +13,7 @@ from litellm.rust_bridge._rust import RustDatabaseFailure
 WRITER_URL: Final = "postgresql://litellm:secret@db.invalid:5432/proxy?connection_limit=3"
 READER_URL: Final = "postgresql://reader:secret@replica.invalid:5432/proxy?connection_limit=3"
 NATIVE_CONNECTIONS: Final = 2
-UNREACHABLE_URL: Final = "postgresql://litellm:secret@127.0.0.1:1/proxy?pool_timeout=1"
+UNREACHABLE_URL: Final = "postgresql://litellm@127.0.0.1:1/proxy?pool_timeout=1"
 POOL_TIMED_OUT: Final = "database query failed: pool timed out while waiting for an open connection"
 
 
@@ -176,6 +177,24 @@ async def test_boot_continues_when_the_caller_tolerates_an_unreachable_native_po
 
     ((failure,), _) = raise_unless_tolerated.call_args
     assert (type(failure), str(failure)) == (RustDatabaseFailure, POOL_TIMED_OUT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("static_password")
+async def test_boot_gives_up_on_a_native_pool_ping_that_outlasts_its_deadline() -> None:
+    database: Final = await Database.open(
+        _prisma(),
+        "postgresql://litellm@127.0.0.1:1/proxy?pool_timeout=30",
+        None,
+        writer_connections=NATIVE_CONNECTIONS,
+        reader_connections=NATIVE_CONNECTIONS,
+    )
+
+    with pytest.raises(DBLookupDeadlineExceeded) as refused:
+        await refuse_unreachable_native_pool(database, raise_unless_tolerated=_raise, deadline_seconds=0.2)
+    await database.aclose()
+
+    assert str(refused.value) == "native pool ping lookup did not answer within 0.2s"
 
 
 @pytest.mark.asyncio
