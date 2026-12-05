@@ -31,23 +31,11 @@ def _token_refresh(
     return (asyncio.create_task(keep_token_fresh(install, rotation, current)),)
 
 
-async def _warn_if_unreachable(native: RustDatabase) -> None:
-    try:
-        await native.health_check()
-    except RustDatabaseFailure as error:
-        verbose_proxy_logger.warning(
-            "Native database pool cannot reach the database, so operations ported to it will fail until it"
-            " connects. Prisma is checked separately. Cause: %s",
-            error,
-        )
-
-
 @dataclass(frozen=True, slots=True)
 class Database:
     prisma: "PrismaClient"
     native: RustDatabase | None
     tasks: "tuple[asyncio.Task[None], ...]" = ()
-    boot_probe: "asyncio.Task[None] | None" = None
 
     @classmethod
     async def open(
@@ -89,24 +77,46 @@ class Database:
             else _token_refresh(native.set_reader_password, reader_token_rotation(reader_url), reader_url)
         )
         rust_database.install(native)
-        return cls(
-            prisma=prisma,
-            native=native,
-            tasks=(*writer_refresh, *reader_refresh),
-            boot_probe=asyncio.create_task(_warn_if_unreachable(native)),
-        )
+        return cls(prisma=prisma, native=native, tasks=(*writer_refresh, *reader_refresh))
 
     async def aclose(self) -> None:
-        background: Final = (*self.tasks, *(() if self.boot_probe is None else (self.boot_probe,)))
-        for task in background:
+        for task in self.tasks:
             task.cancel()
-        await asyncio.gather(*background, return_exceptions=True)
+        await asyncio.gather(*self.tasks, return_exceptions=True)
         try:
             await self.prisma.aclose()
         finally:
             if self.native is not None:
                 rust_database.clear(self.native)
                 await self.native.close()
+
+
+async def _ping_failure(native: RustDatabase | None) -> RustDatabaseFailure | None:
+    if native is None:
+        return None
+    try:
+        await native.health_check()
+    except RustDatabaseFailure as failure:
+        return failure
+    return None
+
+
+async def native_pool_failure() -> RustDatabaseFailure | None:
+    return await _ping_failure(rust_database.current())
+
+
+async def refuse_unreachable_native_pool(
+    database: Database | None, *, raise_unless_tolerated: Callable[[RustDatabaseFailure], None]
+) -> None:
+    failure: Final = None if database is None else await _ping_failure(database.native)
+    if failure is None:
+        return
+    verbose_proxy_logger.error(
+        "Native database pool cannot reach the database, so key reads and other operations ported to it would fail"
+        " on first use. Cause: %s",
+        failure,
+    )
+    raise_unless_tolerated(failure)
 
 
 @asynccontextmanager
