@@ -141,6 +141,18 @@ class TestPlanPgBouncer:
         assert pgb["server_tls_ca_file"] == "/run/pgb/server-ca.pem"
         assert plan.ca_source == "/certs/ca.pem"
 
+    @pytest.mark.parametrize(
+        "libpq_tls",
+        ["sslmode=verify-full&sslrootcert=/certs/ca.pem", "sslmode=verify-ca&sslrootcert=/certs/ca.pem"],
+    )
+    def test_a_libpq_spelled_upstream_is_planned_like_its_prisma_spelling(self, libpq_tls: str):
+        plan: Final = _plan(f"postgresql://app:pw@db/litellm?connection_limit=5&{libpq_tls}")
+        pgb: Final = _ini(plan)["pgbouncer"]
+        assert pgb["server_tls_sslmode"] == "verify-full"
+        assert pgb["server_tls_ca_file"] == "/run/pgb/server-ca.pem"
+        assert plan.ca_source == "/certs/ca.pem"
+        assert _query(plan.pooled_url) == {"connection_limit": "5", "pgbouncer": "true"}
+
     def test_unverified_require_stays_require_without_a_ca_file(self):
         plan: Final = _plan("postgresql://app:pw@db/litellm?sslmode=require")
         pgb: Final = _ini(plan)["pgbouncer"]
